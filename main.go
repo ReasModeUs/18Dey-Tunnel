@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -54,8 +53,13 @@ func runBridge(cfg Config) {
 			http.Redirect(w, r, "https://google.com", 302)
 			return
 		}
-		upgrader := websocket.Upgrader{}
-		conn, _ := upgrader.Upgrade(w, r, nil)
+		upgrader := websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
 		session, _ := yamux.Server(&wsStream{Conn: conn}, nil)
 		tunnelSession = session
 		log.Println("[18Dey] Upstream Connected!")
@@ -67,7 +71,10 @@ func runBridge(cfg Config) {
 			http.Error(w, "Bridge Not Ready", 503)
 			return
 		}
-		hj, _ := w.(http.Hijacker)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
 		userConn, _, _ := hj.Hijack()
 		stream, err := tunnelSession.Open()
 		if err != nil {
@@ -98,9 +105,15 @@ func runUpstream(cfg Config) {
 		log.Println("[18Dey] Connected to Iran!")
 		for {
 			stream, err := session.Accept()
-			if err != nil { break }
+			if err != nil {
+				break
+			}
 			go func(remote net.Conn) {
-				local, _ := net.Dial("tcp", cfg.Local)
+				local, err := net.Dial("tcp", cfg.Local)
+				if err != nil {
+					remote.Close()
+					return
+				}
 				go pipe(remote, local)
 				pipe(local, remote)
 			}(stream)
@@ -126,11 +139,16 @@ func (c *wsStream) Read(b []byte) (int, error) {
 		return n, nil
 	}
 	_, msg, err := c.Conn.ReadMessage()
-	if err != nil { return 0, err }
+	if err != nil {
+		return 0, err
+	}
 	n := copy(b, msg)
-	if n < len(msg) { c.rBuff = msg[n:] }
+	if n < len(msg) {
+		c.rBuff = msg[n:]
+	}
 	return n, nil
 }
+
 func (c *wsStream) Write(b []byte) (int, error) {
 	err := c.Conn.WriteMessage(websocket.BinaryMessage, b)
 	return len(b), err
